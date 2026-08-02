@@ -13,6 +13,11 @@ export class DragManager {
         this.lastClientX = 0;
         this.lastClientY = 0;
 
+        // bound window listener references for add/remove
+        this._boundWindowMove = (e) => this._onWindowPointerMove(e);
+        this._boundWindowUp = (e) => this._onWindowPointerUp(e);
+        this._boundWindowCancel = (e) => this._onWindowPointerCancel(e);
+
         this.bindEvents();
     }
 
@@ -23,6 +28,8 @@ export class DragManager {
     bindEvents() {
         if (!this.pane) return;
 
+        // Only listen for pointerdown on the interaction pane. All other pointer events
+        // will be handled by window listeners attached during an active drag.
         this.pane.addEventListener('pointerdown', (e) => {
             if (e.button !== 0 && e.pointerType === 'mouse') return;
             if (this.state !== 'IDLE') return;
@@ -34,50 +41,53 @@ export class DragManager {
             }
         });
 
-        document.addEventListener('pointermove', (e) => {
-            // Only respond to the pointer that initiated the drag
-            if (this.state !== 'DRAGGING' && this.state !== 'POINTER_DOWN') return;
-            if (this.dragState && this.dragState.pointerId !== null && e.pointerId !== this.dragState.pointerId) return;
-
-            e.preventDefault();
-            this.lastClientX = e.clientX;
-            this.lastClientY = e.clientY;
-            
-            if (this.state === 'POINTER_DOWN') {
-                this.transition('DRAGGING');
-            }
-
-            if (!this.rafId) {
-                this.rafId = requestAnimationFrame(() => {
-                    this.moveDrag();
-                    this.rafId = null;
-                });
-            }
-        }, { passive: false });
-
-        document.addEventListener('pointerup', (e) => {
-            if (this.state === 'DRAGGING' || this.state === 'POINTER_DOWN') {
-                // make sure the pointerup corresponds to our active pointer
-                if (this.dragState && this.dragState.pointerId !== null && e.pointerId !== this.dragState.pointerId) return;
-                const targetSq = this.board.getSquareFromEvent(e, true);
-                this.endDrag(targetSq);
-            }
-        });
-
-        document.addEventListener('pointercancel', (e) => {
-            // pointercancel may carry a pointerId
-            if (this.dragState && this.dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
-            if (this.state !== 'IDLE' && this.state !== 'FINISHED') {
-                this.cancelDrag();
-            }
-        });
-
+        // lostpointercapture can still fire; observe it and cancel if it references our pointer
         document.addEventListener('lostpointercapture', (e) => {
-            if (this.dragState && this.dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
+            if (!this.dragState || this.dragState.pointerId === null) return;
+            if (e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
             if (this.state !== 'IDLE' && this.state !== 'FINISHED') {
                 this.cancelDrag();
             }
         });
+    }
+
+    // Window-level pointer handlers (attached on startDrag, removed in resetDragState)
+    _onWindowPointerMove(e) {
+        if (!this.dragState || this.dragState.pointerId === null) return;
+        if (e.pointerId !== this.dragState.pointerId) return;
+
+        if (this.state !== 'DRAGGING' && this.state !== 'POINTER_DOWN') return;
+
+        e.preventDefault();
+        this.lastClientX = e.clientX;
+        this.lastClientY = e.clientY;
+
+        if (this.state === 'POINTER_DOWN') this.transition('DRAGGING');
+
+        if (!this.rafId) {
+            this.rafId = requestAnimationFrame(() => {
+                this.moveDrag();
+                this.rafId = null;
+            });
+        }
+    }
+
+    _onWindowPointerUp(e) {
+        if (!this.dragState || this.dragState.pointerId === null) return;
+        if (e.pointerId !== this.dragState.pointerId) return;
+
+        if (this.state === 'DRAGGING' || this.state === 'POINTER_DOWN') {
+            const targetSq = this.board.getSquareFromEvent(e, true);
+            this.endDrag(targetSq);
+        }
+    }
+
+    _onWindowPointerCancel(e) {
+        if (!this.dragState || this.dragState.pointerId === null) return;
+        if (e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
+        if (this.state !== 'IDLE' && this.state !== 'FINISHED') {
+            this.cancelDrag();
+        }
     }
 
     startDrag(sq, e) {
@@ -99,20 +109,21 @@ export class DragManager {
             this.app.interaction.clearAll(); 
         }
 
+        // initialize drag state
         this.dragState = { sq, el: pieceEl, pointerId: e.pointerId };
 
         try {
-            // best-effort: capture pointer on the element
-            pieceEl.setPointerCapture(e.pointerId);
+            // best-effort pointer capture on the piece element; useful when not reparenting
+            pieceEl.setPointerCapture && pieceEl.setPointerCapture(e.pointerId);
         } catch(err) {}
 
         const pieceRect = pieceEl.getBoundingClientRect();
-        this.dragState.offsetX = e.clientX - pieceRect.left;
-        this.dragState.offsetY = e.clientY - pieceRect.top;
+        this.dragState.offsetX = (e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0] ? e.touches[0].clientX : 0)) - pieceRect.left;
+        this.dragState.offsetY = (e.clientY !== undefined ? e.clientY : (e.touches && e.touches[0] ? e.touches[0].clientY : 0)) - pieceRect.top;
 
+        // Reparent to drag layer so visual stacking is correct. Do NOT rely on dragLayer receiving pointer events;
+        // instead we attach window-level pointer listeners to track pointermove/up reliably across layers.
         if (this.dragLayer) {
-            // Temporarily enable pointer events on the drag layer so the moved element can keep receiving events
-            try { this.dragLayer.style.pointerEvents = 'auto'; } catch (err) {}
             this.dragLayer.appendChild(pieceEl);
         }
         pieceEl.classList.add('dragging');
@@ -121,9 +132,14 @@ export class DragManager {
             this.app.interaction.drawLegalMoves(sq);
         }
 
-        this.lastClientX = e.clientX;
-        this.lastClientY = e.clientY;
+        this.lastClientX = (e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0] ? e.touches[0].clientX : 0));
+        this.lastClientY = (e.clientY !== undefined ? e.clientY : (e.touches && e.touches[0] ? e.touches[0].clientY : 0));
         this.moveDrag();
+
+        // Attach window-level listeners to guarantee we receive pointer events even if the element is reparented
+        window.addEventListener('pointermove', this._boundWindowMove, { passive: false });
+        window.addEventListener('pointerup', this._boundWindowUp, { passive: false });
+        window.addEventListener('pointercancel', this._boundWindowCancel, { passive: false });
     }
 
     moveDrag() {
@@ -136,6 +152,7 @@ export class DragManager {
         const x = this.lastClientX - rect.left - this.dragState.offsetX;
         const y = this.lastClientY - rect.top - this.dragState.offsetY;
         
+        // Use transform for performant movement
         this.dragState.el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.15)`;
     }
 
@@ -152,7 +169,7 @@ export class DragManager {
 
         try {
             if (this.dragState.pointerId !== null) {
-                pieceEl.releasePointerCapture(this.dragState.pointerId);
+                pieceEl.releasePointerCapture && pieceEl.releasePointerCapture(this.dragState.pointerId);
             }
         } catch(err) {}
 
@@ -222,18 +239,26 @@ export class DragManager {
             this.rafId = null;
         }
 
-        // Only remove the active dragged element from the dragLayer instead of clearing all contents
+        // Remove active element from dragLayer if still present, but do not clear the entire layer
         const activeEl = this.dragState && this.dragState.el ? this.dragState.el : null;
         if (this.dragLayer) {
             try {
                 if (activeEl && this.dragLayer.contains(activeEl)) {
-                    // If piece still in drag layer, remove it to avoid orphaned nodes
-                    this.dragLayer.removeChild(activeEl);
+                    // Re-insert into board pieces container so subsequent render/renderPieces keep state
+                    if (this.board.dom.pieces) this.board.dom.pieces.appendChild(activeEl);
                 }
-                // restore pointer-events to default (none)
-                this.dragLayer.style.pointerEvents = 'none';
             } catch(err) {}
         }
+
+        // Remove window-level listeners that were attached during startDrag
+        try {
+            window.removeEventListener('pointermove', this._boundWindowMove, { passive: false });
+        } catch(e) {
+            // Some browsers don't accept the options object on removeEventListener
+            try { window.removeEventListener('pointermove', this._boundWindowMove); } catch(_) {}
+        }
+        try { window.removeEventListener('pointerup', this._boundWindowUp); } catch(_) {}
+        try { window.removeEventListener('pointercancel', this._boundWindowCancel); } catch(_) {}
 
         this.dragState = { sq: null, el: null, offsetX: 0, offsetY: 0, pointerId: null };
     }
