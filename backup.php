@@ -1,12 +1,11 @@
 <?php
-// Database credentials
-/*$host = 'localhost';
-$username = 'mylapuin_Sara';
-$password = 'gFU]ko*tcY%uk?@d80';
-$dbname = 'mylapuin_horoscope';*/
-
 $project_path = __DIR__;
 chdir($project_path);
+
+// Apna GitHub Personal Access Token yahan daal dein
+$github_token = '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';
+$github_username = 'cloudtradebotpro-eng';
+$github_repo = 'cvp5';
 
 $action = isset($_GET['action']) ? $_GET['action'] : '';
 
@@ -44,6 +43,7 @@ if ($action == 'db' || $action == 'full') {
             </div>
 
             <?php
+            set_time_limit(300);
             flush();
 
             // Helper function to execute shell commands securely
@@ -54,50 +54,38 @@ if ($action == 'db' || $action == 'full') {
                 return ['output' => implode("\n", $output), 'code' => $code, 'array' => $output];
             }
 
-            // Step 1: Database Generation
-            echo "<div class='section-title'>1. MySQL Database Backup Generation</div>";
-            $backup_dir = $project_path . '/database_backups';
-            if (!is_dir($backup_dir)) {
-                mkdir($backup_dir, 0777, true);
-            }
-            $backup_file = $backup_dir . '/db_backup_' . date("Y-m-d") . '.sql';
-
-            $db_cmd = sprintf(
-                'mysqldump --host=%s --user=%s --password=%s %s > %s',
-                escapeshellarg($host),
-                escapeshellarg($username),
-                escapeshellarg($password),
-                escapeshellarg($dbname),
-                escapeshellarg($backup_file)
-            );
-            $db_res = executeCommand($db_cmd);
-            if (file_exists($backup_file) && filesize($backup_file) > 0) {
-                echo "<div style='color: #34d399; font-size: 13px;'>✔ Database backup file generated successfully: <b>db_backup_" . date("Y-m-d") . ".sql</b></div>";
-            } else {
-                echo "<div style='color: #f87171; font-size: 13px;'>✖ Database backup generation failed!</div>";
-            }
-
-            // Step 2: Git Sync & Pull
-            echo "<div class='section-title'>2. Repository Synchronization (Pull & Stash)</div>";
+            // Step 1: Repository Configuration & Synchronization
+            echo "<div class='section-title'>1. Repository Synchronization (Pull & Stash)</div>";
             exec("git config user.name 'cloudtradebotpro-eng'");
             exec("git config user.email 'cloudtradebotpro@gmail.com'");
-            $sync_res = executeCommand("git stash && git pull origin main --rebase && git stash pop");
-            echo "<div class='log-box'>" . htmlspecialchars($sync_res['output']) !== "" ? htmlspecialchars($sync_res['output']) : "No conflicts, repository is up to date." . "</div>";
+            
+            // Remote URL with Token update
+            $remote_url = "https://{$github_username}:{$github_token}@github.com/{$github_username}/{$github_repo}.git";
+            executeCommand("git remote remove origin");
+            executeCommand("git remote add origin {$remote_url}");
 
-            // Step 3: Staging Files
-            echo "<div class='section-title'>3. Staging Files for Backup</div>";
+            $sync_res = executeCommand("git stash && git pull origin main --rebase && git stash pop");
+            echo "<div class='log-box'>" . (trim($sync_res['output']) !== "" ? htmlspecialchars($sync_res['output']) : "No conflicts, repository is up to date.") . "</div>";
+
+            // Step 2: Staging Files & Skipping unwanted/large files
+            echo "<div class='section-title'>2. Staging Files & Excluding Large Files</div>";
             if ($action == 'db') {
                 executeCommand("git add database_backups/");
                 $commit_msg = "Automated database backup only: " . date("Y-m-d");
             } else {
                 executeCommand("git add -A");
-                executeCommand("git reset backup.php"); // Protect token file
-                $commit_msg = "Full project and database backup: " . date("Y-m-d");
-            }
-            echo "<div style='color: #34d399; font-size: 13px;'>✔ Files staged successfully (excluding backup.php for security).</div>";
+                
+                // Bade files aur sensitive scripts ko staging se remove (skip) karna taaki error na aaye
+                executeCommand("git reset backup.php");
+                executeCommand("git reset lichess_db_puzzle.csv.zst");
+                executeCommand("git reset lichess_db_puzzle.csv");
 
-            // Step 4: Detailed File Name & Status Report Table
-            echo "<div class='section-title'>4. Detailed File-by-File Status Report</div>";
+                $commit_msg = "Full project backup: " . date("Y-m-d H:i:s");
+            }
+            echo "<div style='color: #34d399; font-size: 13px;'>✔ Files staged successfully (Large files like lichess_db_puzzle.csv.zst excluded).</div>";
+
+            // Step 3: Detailed File Name & Status Report Table
+            echo "<div class='section-title'>3. Detailed File-by-File Status Report</div>";
             $status_res = executeCommand("git status --porcelain");
             $status_lines = $status_res['array'];
 
@@ -109,11 +97,11 @@ if ($action == 'db' || $action == 'full') {
                     $fileName = trim(substr($line, 3));
                     
                     $badge = "";
-                    if ($statusCode == 'M' || strpos($statusCode, 'M') !== false) {
+                    if (strpos($statusCode, 'M') !== false) {
                         $badge = "<span class='badge-m'>MODIFIED</span>";
-                    } elseif ($statusCode == 'A' || strpos($statusCode, 'A' !== false)) {
+                    } elseif (strpos($statusCode, 'A') !== false) {
                         $badge = "<span class='badge-a'>ADDED</span>";
-                    } elseif ($statusCode == 'D') {
+                    } elseif (strpos($statusCode, 'D') !== false) {
                         $badge = "<span class='badge-d'>DELETED</span>";
                     } else {
                         $badge = "<span style='background: #64748b; color:#fff; padding:2px 6px; border-radius:4px; font-size:11px;'>$statusCode</span>";
@@ -125,13 +113,13 @@ if ($action == 'db' || $action == 'full') {
                 echo "<div style='color: #94a3b8; font-size: 13px; font-style: italic;'>No new file changes detected to stage.</div>";
             }
 
-            // Step 5: Commit Operation
-            echo "<div class='section-title'>5. Git Commit Execution</div>";
+            // Step 4: Commit Operation
+            echo "<div class='section-title'>4. Git Commit Execution</div>";
             $commit_res = executeCommand('git commit -m "' . $commit_msg . '"');
             echo "<div class='log-box'>" . htmlspecialchars($commit_res['output']) . "</div>";
 
-            // Step 6: GitHub Push Report
-            echo "<div class='section-title'>6. GitHub Push Report & Diagnostics</div>";
+            // Step 5: GitHub Push Report
+            echo "<div class='section-title'>5. GitHub Push Report & Diagnostics</div>";
             $push_res = executeCommand("git push origin main");
             $box_class = ($push_res['code'] !== 0) ? 'log-box log-error' : 'log-box';
             echo "<div class='{$box_class}'>" . htmlspecialchars($push_res['output']) . "</div>";
