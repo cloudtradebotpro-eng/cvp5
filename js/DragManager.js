@@ -35,7 +35,10 @@ export class DragManager {
         });
 
         document.addEventListener('pointermove', (e) => {
+            // Only respond to the pointer that initiated the drag
             if (this.state !== 'DRAGGING' && this.state !== 'POINTER_DOWN') return;
+            if (this.dragState && this.dragState.pointerId !== null && e.pointerId !== this.dragState.pointerId) return;
+
             e.preventDefault();
             this.lastClientX = e.clientX;
             this.lastClientY = e.clientY;
@@ -54,18 +57,23 @@ export class DragManager {
 
         document.addEventListener('pointerup', (e) => {
             if (this.state === 'DRAGGING' || this.state === 'POINTER_DOWN') {
+                // make sure the pointerup corresponds to our active pointer
+                if (this.dragState && this.dragState.pointerId !== null && e.pointerId !== this.dragState.pointerId) return;
                 const targetSq = this.board.getSquareFromEvent(e, true);
                 this.endDrag(targetSq);
             }
         });
 
-        document.addEventListener('pointercancel', () => {
+        document.addEventListener('pointercancel', (e) => {
+            // pointercancel may carry a pointerId
+            if (this.dragState && this.dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
             if (this.state !== 'IDLE' && this.state !== 'FINISHED') {
                 this.cancelDrag();
             }
         });
 
-        document.addEventListener('lostpointercapture', () => {
+        document.addEventListener('lostpointercapture', (e) => {
+            if (this.dragState && this.dragState.pointerId !== null && e && e.pointerId !== undefined && e.pointerId !== this.dragState.pointerId) return;
             if (this.state !== 'IDLE' && this.state !== 'FINISHED') {
                 this.cancelDrag();
             }
@@ -94,6 +102,7 @@ export class DragManager {
         this.dragState = { sq, el: pieceEl, pointerId: e.pointerId };
 
         try {
+            // best-effort: capture pointer on the element
             pieceEl.setPointerCapture(e.pointerId);
         } catch(err) {}
 
@@ -102,6 +111,8 @@ export class DragManager {
         this.dragState.offsetY = e.clientY - pieceRect.top;
 
         if (this.dragLayer) {
+            // Temporarily enable pointer events on the drag layer so the moved element can keep receiving events
+            try { this.dragLayer.style.pointerEvents = 'auto'; } catch (err) {}
             this.dragLayer.appendChild(pieceEl);
         }
         pieceEl.classList.add('dragging');
@@ -210,10 +221,21 @@ export class DragManager {
             cancelAnimationFrame(this.rafId);
             this.rafId = null;
         }
-        this.dragState = { sq: null, el: null, offsetX: 0, offsetY: 0, pointerId: null };
+
+        // Only remove the active dragged element from the dragLayer instead of clearing all contents
+        const activeEl = this.dragState && this.dragState.el ? this.dragState.el : null;
         if (this.dragLayer) {
-            this.dragLayer.innerHTML = '';
+            try {
+                if (activeEl && this.dragLayer.contains(activeEl)) {
+                    // If piece still in drag layer, remove it to avoid orphaned nodes
+                    this.dragLayer.removeChild(activeEl);
+                }
+                // restore pointer-events to default (none)
+                this.dragLayer.style.pointerEvents = 'none';
+            } catch(err) {}
         }
+
+        this.dragState = { sq: null, el: null, offsetX: 0, offsetY: 0, pointerId: null };
     }
 
     snapBack(pieceEl, sourceSq) {
