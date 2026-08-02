@@ -1,0 +1,6 @@
+# Jo folders skip karne hain
+db/
+
+# Jo files skip karni hain
+lichess_db_puzzle.csv
+lichess_db_puzzle.csv.zstsetup.php
